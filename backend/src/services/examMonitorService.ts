@@ -306,7 +306,7 @@ export async function getExamMonitorDetail(
     };
   });
 
-  const { isAbnormal, reasons } = calculateAbnormalStatusLegacy(record, examDuration);
+  const { isAbnormal, reasons } = calculateAbnormalStatus(record, examDuration);
   const abnormalDetails = calculateAbnormalDetails(record, examConfig, examDuration);
   const ipAddresses = extractIpAddresses(record.sessions);
 
@@ -391,7 +391,7 @@ export async function getExamMonitorList(examId: number): Promise<{
       };
     });
 
-    const { isAbnormal, reasons } = calculateAbnormalStatusLegacy(record, examDuration);
+    const { isAbnormal, reasons } = calculateAbnormalStatus(record, examDuration);
     const abnormalDetails = calculateAbnormalDetails(record, examConfig, examDuration);
     const ipAddresses = extractIpAddresses(record.sessions);
 
@@ -541,7 +541,7 @@ export async function getStudentMonitorLogs(
   };
 }
 
-function formatDuration(seconds: number): string {
+export function formatDuration(seconds: number): string {
   const hours = Math.floor(seconds / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
   const secs = seconds % 60;
@@ -554,7 +554,7 @@ function formatDuration(seconds: number): string {
   return `${secs}秒`;
 }
 
-function calculateAbnormalStatusLegacy(
+export function calculateAbnormalStatus(
   record: any,
   examDurationMinutes: number
 ): { isAbnormal: boolean; reasons: string[] } {

@@ -1,8 +1,9 @@
 import Router from '@koa/router';
 import prisma from '../lib/prisma';
 import { authMiddleware, roleMiddleware } from '../middleware/auth';
-import { success, badRequest, notFound } from '../utils/response';
+import { success, badRequest } from '../utils/response';
 import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { parseIdParam, findOrNotFound } from '../utils/routeHelpers';
 import {
   sendReservationSuccessNotification,
   sendReservationCancelNotification,
@@ -11,14 +12,11 @@ import {
 const router = new Router({ prefix: '/api/exam-reservations' });
 
 router.post('/:examId', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.examId);
+  const examId = parseIdParam(ctx, 'examId');
   const userId = ctx.state.user.id;
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
-  if (!exam) {
-    notFound(ctx, '考试');
-    return;
-  }
+  const exam = await findOrNotFound(ctx, () => prisma.exam.findUnique({ where: { id: examId } }), '考试');
+  if (!exam) return;
 
   if (exam.status !== 'PUBLISHED') {
     badRequest(ctx, '考试未发布，无法预约');
@@ -54,14 +52,11 @@ router.post('/:examId', authMiddleware, async (ctx) => {
 });
 
 router.delete('/:examId', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.examId);
+  const examId = parseIdParam(ctx, 'examId');
   const userId = ctx.state.user.id;
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
-  if (!exam) {
-    notFound(ctx, '考试');
-    return;
-  }
+  const exam = await findOrNotFound(ctx, () => prisma.exam.findUnique({ where: { id: examId } }), '考试');
+  if (!exam) return;
 
   const existing = await prisma.examReservation.findUnique({
     where: { examId_userId: { examId, userId } },
@@ -136,14 +131,11 @@ router.get('/mine', authMiddleware, async (ctx) => {
 });
 
 router.get('/exam/:examId', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.examId);
+  const examId = parseIdParam(ctx, 'examId');
   const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
-  if (!exam) {
-    notFound(ctx, '考试');
-    return;
-  }
+  const exam = await findOrNotFound(ctx, () => prisma.exam.findUnique({ where: { id: examId } }), '考试');
+  if (!exam) return;
 
   const [total, list] = await Promise.all([
     prisma.examReservation.count({ where: { examId } }),
@@ -162,13 +154,10 @@ router.get('/exam/:examId', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), 
 });
 
 router.get('/exam/:examId/count', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.examId);
+  const examId = parseIdParam(ctx, 'examId');
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
-  if (!exam) {
-    notFound(ctx, '考试');
-    return;
-  }
+  const exam = await findOrNotFound(ctx, () => prisma.exam.findUnique({ where: { id: examId } }), '考试');
+  if (!exam) return;
 
   const count = await prisma.examReservation.count({ where: { examId } });
 

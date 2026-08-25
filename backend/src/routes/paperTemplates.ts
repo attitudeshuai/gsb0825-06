@@ -1,8 +1,9 @@
 import Router from '@koa/router';
 import prisma from '../lib/prisma';
 import { authMiddleware } from '../middleware/auth';
-import { success, badRequest, notFound, forbidden } from '../utils/response';
+import { success, badRequest, forbidden } from '../utils/response';
 import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { parseIdParam, findOrNotFound, requireFields } from '../utils/routeHelpers';
 
 const router = new Router({ prefix: '/api/paper-templates' });
 
@@ -35,10 +36,10 @@ router.get('/', authMiddleware, async (ctx) => {
 });
 
 router.get('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
   const userId = ctx.state.user.id;
 
-  const template = await prisma.paperTemplate.findUnique({
+  const template = await findOrNotFound(ctx, () => prisma.paperTemplate.findUnique({
     where: { id },
     include: {
       user: { select: { id: true, name: true } },
@@ -47,12 +48,9 @@ router.get('/:id', authMiddleware, async (ctx) => {
         orderBy: { sortOrder: 'asc' },
       },
     },
-  });
+  }), '模板');
 
-  if (!template) {
-    notFound(ctx, '模板');
-    return;
-  }
+  if (!template) return;
 
   if (template.createdBy !== userId && ctx.state.user.role === 'STUDENT') {
     forbidden(ctx, '无权访问此模板');
@@ -63,7 +61,7 @@ router.get('/:id', authMiddleware, async (ctx) => {
 });
 
 router.post('/', authMiddleware, async (ctx) => {
-  const { name, description, duration, items } = ctx.request.body as {
+  const body = ctx.request.body as {
     name?: string;
     description?: string;
     duration?: number;
@@ -71,22 +69,23 @@ router.post('/', authMiddleware, async (ctx) => {
   };
   const userId = ctx.state.user.id;
 
-  if (!name || !duration || !items || !items.length) {
+  if (!requireFields(ctx, body, ['name', 'duration', 'items'])) return;
+  if (!body.items.length) {
     badRequest(ctx, '缺少必填字段');
     return;
   }
 
-  const totalScore = items.reduce((sum: number, item: any) => sum + (item.score || 0), 0);
+  const totalScore = body.items.reduce((sum: number, item: any) => sum + (item.score || 0), 0);
 
   const template = await prisma.paperTemplate.create({
     data: {
-      name,
-      description,
+      name: body.name,
+      description: body.description,
       totalScore,
-      duration,
+      duration: body.duration,
       createdBy: userId,
       items: {
-        create: items.map((item: any, index: number) => ({
+        create: body.items.map((item: any, index: number) => ({
           questionId: item.questionId,
           sortOrder: item.sortOrder || index + 1,
           score: item.score,
@@ -100,42 +99,36 @@ router.post('/', authMiddleware, async (ctx) => {
 });
 
 router.post('/from-paper/:paperId', authMiddleware, async (ctx) => {
-  const paperId = Number(ctx.params.paperId);
-  const { name, description } = ctx.request.body as {
+  const paperId = parseIdParam(ctx, 'paperId');
+  const body = ctx.request.body as {
     name?: string;
     description?: string;
   };
   const userId = ctx.state.user.id;
   const userRole = ctx.state.user.role;
 
-  const paper = await prisma.paper.findUnique({
+  const paper = await findOrNotFound(ctx, () => prisma.paper.findUnique({
     where: { id: paperId },
     include: {
       items: {
         orderBy: { sortOrder: 'asc' },
       },
     },
-  });
+  }), '试卷');
 
-  if (!paper) {
-    notFound(ctx, '试卷');
-    return;
-  }
+  if (!paper) return;
 
   if (paper.createdBy !== userId && userRole !== 'ADMIN') {
     forbidden(ctx, '无权将此试卷保存为模板');
     return;
   }
 
-  if (!name) {
-    badRequest(ctx, '请输入模板名称');
-    return;
-  }
+  if (!requireFields(ctx, body, ['name'], '请输入模板名称')) return;
 
   const template = await prisma.paperTemplate.create({
     data: {
-      name,
-      description: description || paper.description,
+      name: body.name,
+      description: body.description || paper.description,
       totalScore: paper.totalScore,
       duration: paper.duration,
       createdBy: userId,
@@ -154,7 +147,7 @@ router.post('/from-paper/:paperId', authMiddleware, async (ctx) => {
 });
 
 router.put('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
   const userId = ctx.state.user.id;
   const body = ctx.request.body as {
     name?: string;
@@ -164,11 +157,8 @@ router.put('/:id', authMiddleware, async (ctx) => {
   };
   const { name, description, duration, items } = body;
 
-  const existing = await prisma.paperTemplate.findUnique({ where: { id } });
-  if (!existing) {
-    notFound(ctx, '模板');
-    return;
-  }
+  const existing = await findOrNotFound(ctx, () => prisma.paperTemplate.findUnique({ where: { id } }), '模板');
+  if (!existing) return;
 
   if (existing.createdBy !== userId) {
     forbidden(ctx, '无权修改此模板');
@@ -224,14 +214,11 @@ router.put('/:id', authMiddleware, async (ctx) => {
 });
 
 router.delete('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
   const userId = ctx.state.user.id;
 
-  const existing = await prisma.paperTemplate.findUnique({ where: { id } });
-  if (!existing) {
-    notFound(ctx, '模板');
-    return;
-  }
+  const existing = await findOrNotFound(ctx, () => prisma.paperTemplate.findUnique({ where: { id } }), '模板');
+  if (!existing) return;
 
   if (existing.createdBy !== userId) {
     forbidden(ctx, '无权删除此模板');
@@ -243,31 +230,25 @@ router.delete('/:id', authMiddleware, async (ctx) => {
 });
 
 router.post('/:id/apply', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
   const userId = ctx.state.user.id;
-  const { title, description } = ctx.request.body as {
+  const body = ctx.request.body as {
     title?: string;
     description?: string;
   };
 
-  const template = await prisma.paperTemplate.findUnique({
+  const template = await findOrNotFound(ctx, () => prisma.paperTemplate.findUnique({
     where: { id },
     include: {
       items: {
         orderBy: { sortOrder: 'asc' },
       },
     },
-  });
+  }), '模板');
 
-  if (!template) {
-    notFound(ctx, '模板');
-    return;
-  }
+  if (!template) return;
 
-  if (!title) {
-    badRequest(ctx, '请输入试卷标题');
-    return;
-  }
+  if (!requireFields(ctx, body, ['title'], '请输入试卷标题')) return;
 
   const questionIds = template.items.map((item: any) => item.questionId);
   const existingQuestions = await prisma.question.findMany({
@@ -284,8 +265,8 @@ router.post('/:id/apply', authMiddleware, async (ctx) => {
 
   const paper = await prisma.paper.create({
     data: {
-      title,
-      description: description !== undefined ? description : template.description,
+      title: body.title,
+      description: body.description !== undefined ? body.description : template.description,
       totalScore: template.totalScore,
       duration: template.duration,
       createdBy: userId,
