@@ -1,8 +1,8 @@
 import Router from '@koa/router';
 import prisma from '../lib/prisma';
 import { authMiddleware } from '../middleware/auth';
-import { success, notFound, badRequest } from '../utils/response';
-import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { success, badRequest } from '../utils/response';
+import { parseId, findOrNotFound, listPaginated } from '../utils/http';
 import { NotificationType } from '../types';
 
 const router = new Router({ prefix: '/api/notifications' });
@@ -17,7 +17,6 @@ const validTypes: NotificationType[] = [
 ];
 
 router.get('/', authMiddleware, async (ctx) => {
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
   const userId = ctx.state.user.id;
   const isRead = ctx.query.isRead as string;
   const type = ctx.query.type as string;
@@ -30,17 +29,18 @@ router.get('/', authMiddleware, async (ctx) => {
     where.type = type;
   }
 
-  const [total, list] = await Promise.all([
-    prisma.notification.count({ where }),
-    prisma.notification.findMany({
-      where,
-      skip,
-      take,
-      orderBy: { createdAt: 'desc' },
-    }),
-  ]);
+  const result = await listPaginated(ctx, {
+    count: () => prisma.notification.count({ where }),
+    findMany: ({ skip, take }) =>
+      prisma.notification.findMany({
+        where,
+        skip,
+        take,
+        orderBy: { createdAt: 'desc' },
+      }),
+  });
 
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  success(ctx, result);
 });
 
 router.get('/unread-count', authMiddleware, async (ctx) => {
@@ -54,17 +54,11 @@ router.get('/unread-count', authMiddleware, async (ctx) => {
 });
 
 router.get('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const userId = ctx.state.user.id;
 
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
-
-  if (!notification) {
-    notFound(ctx, '通知');
-    return;
-  }
+  const notification = await findOrNotFound(ctx, () => prisma.notification.findUnique({ where: { id } }), '通知');
+  if (!notification) return;
 
   if (notification.userId !== userId) {
     badRequest(ctx, '无权查看该通知');
@@ -75,17 +69,11 @@ router.get('/:id', authMiddleware, async (ctx) => {
 });
 
 router.put('/:id/read', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const userId = ctx.state.user.id;
 
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
-
-  if (!notification) {
-    notFound(ctx, '通知');
-    return;
-  }
+  const notification = await findOrNotFound(ctx, () => prisma.notification.findUnique({ where: { id } }), '通知');
+  if (!notification) return;
 
   if (notification.userId !== userId) {
     badRequest(ctx, '无权操作该通知');
@@ -112,17 +100,11 @@ router.put('/read-all', authMiddleware, async (ctx) => {
 });
 
 router.delete('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const userId = ctx.state.user.id;
 
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
-
-  if (!notification) {
-    notFound(ctx, '通知');
-    return;
-  }
+  const notification = await findOrNotFound(ctx, () => prisma.notification.findUnique({ where: { id } }), '通知');
+  if (!notification) return;
 
   if (notification.userId !== userId) {
     badRequest(ctx, '无权删除该通知');

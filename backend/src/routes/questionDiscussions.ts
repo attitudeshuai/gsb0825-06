@@ -2,7 +2,7 @@ import Router from '@koa/router';
 import prisma from '../lib/prisma';
 import { authMiddleware, roleMiddleware } from '../middleware/auth';
 import { success, badRequest, notFound, forbidden } from '../utils/response';
-import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { parseId, findOrNotFound, listPaginated } from '../utils/http';
 import { QuestionDiscussionItem, QuestionDiscussionLikeStatus } from '../types';
 
 const router = new Router({ prefix: '/api/questions' });
@@ -63,88 +63,84 @@ async function buildDiscussionList(
 }
 
 router.get('/:id/discussions', async (ctx) => {
-  const questionId = Number(ctx.params.id);
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
+  const questionId = parseId(ctx);
 
-  const question = await prisma.question.findUnique({
-    where: { id: questionId },
-  });
-
-  if (!question) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const question = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id: questionId } }), '题目');
+  if (!question) return;
 
   const where: any = {
     questionId,
     parentId: null,
   };
 
-  const [total, discussions] = await Promise.all([
-    prisma.questionDiscussion.count({ where }),
-    prisma.questionDiscussion.findMany({
-      where,
-      include: {
-        user: { select: { id: true, name: true, role: true } },
-      },
-      skip,
-      take,
-      orderBy: { createdAt: 'asc' },
-    }),
-  ]);
-
   let userId: number | null = null;
   if (ctx.state.user) {
     userId = ctx.state.user.id;
   }
 
-  const list = await buildDiscussionList(discussions, userId);
+  const result = await listPaginated(
+    ctx,
+    {
+      count: () => prisma.questionDiscussion.count({ where }),
+      findMany: ({ skip, take }) =>
+        prisma.questionDiscussion.findMany({
+          where,
+          include: {
+            user: { select: { id: true, name: true, role: true } },
+          },
+          skip,
+          take,
+          orderBy: { createdAt: 'asc' },
+        }),
+    },
+    (discussions) => buildDiscussionList(discussions, userId),
+  );
 
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  success(ctx, result);
 });
 
 router.get('/discussions/:id/replies', async (ctx) => {
-  const discussionId = Number(ctx.params.id);
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
+  const discussionId = parseId(ctx);
 
-  const parentDiscussion = await prisma.questionDiscussion.findUnique({
-    where: { id: discussionId },
-  });
-
-  if (!parentDiscussion) {
-    notFound(ctx, '讨论');
-    return;
-  }
+  const parentDiscussion = await findOrNotFound(
+    ctx,
+    () => prisma.questionDiscussion.findUnique({ where: { id: discussionId } }),
+    '讨论',
+  );
+  if (!parentDiscussion) return;
 
   const where: any = {
     parentId: discussionId,
   };
 
-  const [total, discussions] = await Promise.all([
-    prisma.questionDiscussion.count({ where }),
-    prisma.questionDiscussion.findMany({
-      where,
-      include: {
-        user: { select: { id: true, name: true, role: true } },
-      },
-      skip,
-      take,
-      orderBy: { createdAt: 'asc' },
-    }),
-  ]);
-
   let userId: number | null = null;
   if (ctx.state.user) {
     userId = ctx.state.user.id;
   }
 
-  const list = await buildDiscussionList(discussions, userId);
+  const result = await listPaginated(
+    ctx,
+    {
+      count: () => prisma.questionDiscussion.count({ where }),
+      findMany: ({ skip, take }) =>
+        prisma.questionDiscussion.findMany({
+          where,
+          include: {
+            user: { select: { id: true, name: true, role: true } },
+          },
+          skip,
+          take,
+          orderBy: { createdAt: 'asc' },
+        }),
+    },
+    (discussions) => buildDiscussionList(discussions, userId),
+  );
 
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  success(ctx, result);
 });
 
 router.post('/:id/discussions', authMiddleware, async (ctx) => {
-  const questionId = Number(ctx.params.id);
+  const questionId = parseId(ctx);
   const userId = ctx.state.user.id;
   const { content, parentId } = ctx.request.body as {
     content?: string;
@@ -161,14 +157,8 @@ router.post('/:id/discussions', authMiddleware, async (ctx) => {
     return;
   }
 
-  const question = await prisma.question.findUnique({
-    where: { id: questionId },
-  });
-
-  if (!question) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const question = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id: questionId } }), '题目');
+  if (!question) return;
 
   if (parentId) {
     const parentDiscussion = await prisma.questionDiscussion.findUnique({
@@ -209,19 +199,17 @@ router.post('/:id/discussions', authMiddleware, async (ctx) => {
 });
 
 router.put('/discussions/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const userId = ctx.state.user.id;
   const userRole = ctx.state.user.role;
   const { content } = ctx.request.body as { content?: string };
 
-  const existing = await prisma.questionDiscussion.findUnique({
-    where: { id },
-  });
-
-  if (!existing) {
-    notFound(ctx, '讨论');
-    return;
-  }
+  const existing = await findOrNotFound(
+    ctx,
+    () => prisma.questionDiscussion.findUnique({ where: { id } }),
+    '讨论',
+  );
+  if (!existing) return;
 
   if (existing.userId !== userId && userRole !== 'ADMIN') {
     forbidden(ctx, '没有权限修改该讨论');
@@ -254,18 +242,16 @@ router.put('/discussions/:id', authMiddleware, async (ctx) => {
 });
 
 router.delete('/discussions/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const userId = ctx.state.user.id;
   const userRole = ctx.state.user.role;
 
-  const existing = await prisma.questionDiscussion.findUnique({
-    where: { id },
-  });
-
-  if (!existing) {
-    notFound(ctx, '讨论');
-    return;
-  }
+  const existing = await findOrNotFound(
+    ctx,
+    () => prisma.questionDiscussion.findUnique({ where: { id } }),
+    '讨论',
+  );
+  if (!existing) return;
 
   if (existing.userId !== userId && userRole !== 'ADMIN') {
     forbidden(ctx, '没有权限删除该讨论');
@@ -280,17 +266,15 @@ router.delete('/discussions/:id', authMiddleware, async (ctx) => {
 });
 
 router.post('/discussions/:id/like', authMiddleware, async (ctx) => {
-  const discussionId = Number(ctx.params.id);
+  const discussionId = parseId(ctx);
   const userId = ctx.state.user.id;
 
-  const discussion = await prisma.questionDiscussion.findUnique({
-    where: { id: discussionId },
-  });
-
-  if (!discussion) {
-    notFound(ctx, '讨论');
-    return;
-  }
+  const discussion = await findOrNotFound(
+    ctx,
+    () => prisma.questionDiscussion.findUnique({ where: { id: discussionId } }),
+    '讨论',
+  );
+  if (!discussion) return;
 
   const existingLike = await prisma.questionDiscussionLike.findUnique({
     where: {
@@ -333,17 +317,15 @@ router.post('/discussions/:id/like', authMiddleware, async (ctx) => {
 });
 
 router.delete('/discussions/:id/like', authMiddleware, async (ctx) => {
-  const discussionId = Number(ctx.params.id);
+  const discussionId = parseId(ctx);
   const userId = ctx.state.user.id;
 
-  const discussion = await prisma.questionDiscussion.findUnique({
-    where: { id: discussionId },
-  });
-
-  if (!discussion) {
-    notFound(ctx, '讨论');
-    return;
-  }
+  const discussion = await findOrNotFound(
+    ctx,
+    () => prisma.questionDiscussion.findUnique({ where: { id: discussionId } }),
+    '讨论',
+  );
+  if (!discussion) return;
 
   const existingLike = await prisma.questionDiscussionLike.findUnique({
     where: {

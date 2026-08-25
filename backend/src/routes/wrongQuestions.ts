@@ -3,11 +3,11 @@ import prisma from '../lib/prisma';
 import { authMiddleware, roleMiddleware } from '../middleware/auth';
 import { success } from '../utils/response';
 import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { listPaginated } from '../utils/http';
 
 const router = new Router({ prefix: '/api/wrong-questions' });
 
 router.get('/mine', authMiddleware, async (ctx) => {
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
   const userId = ctx.state.user.id;
   const subject = ctx.query.subject as string;
   const examId = ctx.query.examId ? Number(ctx.query.examId) : undefined;
@@ -23,37 +23,38 @@ router.get('/mine', authMiddleware, async (ctx) => {
     if (endDate) where.createdAt.lte = new Date(endDate);
   }
 
-  const [total, list] = await Promise.all([
-    prisma.wrongQuestion.count({ where }),
-    prisma.wrongQuestion.findMany({
-      where,
-      include: {
-        question: {
-          select: {
-            id: true,
-            type: true,
-            content: true,
-            options: true,
-            score: true,
-            analysis: true,
-            subject: true,
-            difficulty: true,
+  const result = await listPaginated(ctx, {
+    count: () => prisma.wrongQuestion.count({ where }),
+    findMany: ({ skip, take }) =>
+      prisma.wrongQuestion.findMany({
+        where,
+        include: {
+          question: {
+            select: {
+              id: true,
+              type: true,
+              content: true,
+              options: true,
+              score: true,
+              analysis: true,
+              subject: true,
+              difficulty: true,
+            },
+          },
+          exam: {
+            select: {
+              id: true,
+              title: true,
+            },
           },
         },
-        exam: {
-          select: {
-            id: true,
-            title: true,
-          },
-        },
-      },
-      skip,
-      take,
-      orderBy: { createdAt: 'desc' },
-    }),
-  ]);
+        skip,
+        take,
+        orderBy: { createdAt: 'desc' },
+      }),
+  });
 
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  success(ctx, result);
 });
 
 router.get('/mine/subjects', authMiddleware, async (ctx) => {
