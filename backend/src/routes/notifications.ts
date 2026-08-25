@@ -1,153 +1,70 @@
 import Router from '@koa/router';
-import prisma from '../lib/prisma';
 import { authMiddleware } from '../middleware/auth';
-import { success, notFound, badRequest } from '../utils/response';
-import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
-import { NotificationType } from '../types';
+import { success } from '../utils/response';
+import { buildPaginatedResult } from '../utils/pagination';
+import { getIdParam, getCurrentUserId, respondServiceError } from '../utils/http';
+import * as notificationService from '../services/notificationService';
 
 const router = new Router({ prefix: '/api/notifications' });
 
-const validTypes: NotificationType[] = [
-  'SYSTEM',
-  'EXAM_REMINDER_24H',
-  'EXAM_REMINDER_1H',
-  'EXAM_REMINDER_15M',
-  'EXAM_START',
-  'EXAM_RESULT',
-];
-
 router.get('/', authMiddleware, async (ctx) => {
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
-  const userId = ctx.state.user.id;
-  const isRead = ctx.query.isRead as string;
-  const type = ctx.query.type as string;
-
-  const where: any = { userId };
-  if (isRead !== undefined && isRead !== '') {
-    where.isRead = isRead === 'true';
+  try {
+    const { list, total, page, pageSize } = await notificationService.listNotifications(
+      getCurrentUserId(ctx),
+      ctx.query,
+    );
+    success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  } catch (err: any) {
+    respondServiceError(ctx, err);
   }
-  if (type) {
-    where.type = type;
-  }
-
-  const [total, list] = await Promise.all([
-    prisma.notification.count({ where }),
-    prisma.notification.findMany({
-      where,
-      skip,
-      take,
-      orderBy: { createdAt: 'desc' },
-    }),
-  ]);
-
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
 });
 
 router.get('/unread-count', authMiddleware, async (ctx) => {
-  const userId = ctx.state.user.id;
-
-  const count = await prisma.notification.count({
-    where: { userId, isRead: false },
-  });
-
-  success(ctx, { count });
+  const result = await notificationService.getUnreadNotificationCount(getCurrentUserId(ctx));
+  success(ctx, result);
 });
 
 router.get('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
-  const userId = ctx.state.user.id;
-
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
-
-  if (!notification) {
-    notFound(ctx, '通知');
-    return;
+  try {
+    const notification = await notificationService.getNotification(
+      getCurrentUserId(ctx),
+      getIdParam(ctx),
+    );
+    success(ctx, notification);
+  } catch (err: any) {
+    respondServiceError(ctx, err);
   }
-
-  if (notification.userId !== userId) {
-    badRequest(ctx, '无权查看该通知');
-    return;
-  }
-
-  success(ctx, notification);
 });
 
 router.put('/:id/read', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
-  const userId = ctx.state.user.id;
-
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
-
-  if (!notification) {
-    notFound(ctx, '通知');
-    return;
+  try {
+    const updated = await notificationService.markNotificationRead(
+      getCurrentUserId(ctx),
+      getIdParam(ctx),
+    );
+    success(ctx, updated);
+  } catch (err: any) {
+    respondServiceError(ctx, err);
   }
-
-  if (notification.userId !== userId) {
-    badRequest(ctx, '无权操作该通知');
-    return;
-  }
-
-  const updated = await prisma.notification.update({
-    where: { id },
-    data: { isRead: true },
-  });
-
-  success(ctx, updated);
 });
 
 router.put('/read-all', authMiddleware, async (ctx) => {
-  const userId = ctx.state.user.id;
-
-  const result = await prisma.notification.updateMany({
-    where: { userId, isRead: false },
-    data: { isRead: true },
-  });
-
-  success(ctx, { updatedCount: result.count });
+  const result = await notificationService.markAllNotificationsRead(getCurrentUserId(ctx));
+  success(ctx, result);
 });
 
 router.delete('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
-  const userId = ctx.state.user.id;
-
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
-
-  if (!notification) {
-    notFound(ctx, '通知');
-    return;
+  try {
+    await notificationService.deleteNotification(getCurrentUserId(ctx), getIdParam(ctx));
+    success(ctx);
+  } catch (err: any) {
+    respondServiceError(ctx, err);
   }
-
-  if (notification.userId !== userId) {
-    badRequest(ctx, '无权删除该通知');
-    return;
-  }
-
-  await prisma.notification.delete({
-    where: { id },
-  });
-
-  success(ctx);
 });
 
 router.delete('/', authMiddleware, async (ctx) => {
-  const userId = ctx.state.user.id;
-  const isRead = ctx.query.isRead as string;
-
-  const where: any = { userId };
-  if (isRead !== undefined && isRead !== '') {
-    where.isRead = isRead === 'true';
-  }
-
-  const result = await prisma.notification.deleteMany({ where });
-
-  success(ctx, { deletedCount: result.count });
+  const result = await notificationService.deleteNotifications(getCurrentUserId(ctx), ctx.query);
+  success(ctx, result);
 });
 
 export default router;
