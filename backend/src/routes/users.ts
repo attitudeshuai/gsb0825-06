@@ -2,8 +2,14 @@ import Router from '@koa/router';
 import bcrypt from 'bcryptjs';
 import prisma from '../lib/prisma';
 import { authMiddleware, roleMiddleware } from '../middleware/auth';
-import { success, badRequest, notFound } from '../utils/response';
+import { success, badRequest } from '../utils/response';
 import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import {
+  parseIdParam,
+  findOrNotFound,
+  requireFields,
+  validateEnumValue,
+} from '../utils/routeHelpers';
 import { config } from '../config';
 import { UserRole } from '../types';
 import { getLearningOverview } from '../services/learningStatsService';
@@ -16,17 +22,21 @@ import {
 
 const router = new Router({ prefix: '/api/users' });
 
+const validRoles: UserRole[] = ['ADMIN', 'TEACHER', 'STUDENT'];
+
 router.get('/me', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    select: { id: true, username: true, role: true, name: true, createdAt: true, updatedAt: true },
-  });
+  const user = await findOrNotFound(
+    ctx,
+    () =>
+      prisma.user.findUnique({
+        where: { id: userId },
+        select: { id: true, username: true, role: true, name: true, createdAt: true, updatedAt: true },
+      }),
+    '用户'
+  );
 
-  if (!user) {
-    notFound(ctx, '用户');
-    return;
-  }
+  if (!user) return;
 
   success(ctx, user);
 });
@@ -102,33 +112,26 @@ router.get('/', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) 
 });
 
 router.post('/', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const { username, password, role, name } = ctx.request.body as {
+  const body = ctx.request.body as {
     username?: string;
     password?: string;
     role?: string;
     name?: string;
   };
 
-  if (!username || !password || !role || !name) {
-    badRequest(ctx, '缺少必填字段');
-    return;
-  }
+  if (!requireFields(ctx, body, ['username', 'password', 'role', 'name'])) return;
 
-  const validRoles: UserRole[] = ['ADMIN', 'TEACHER', 'STUDENT'];
-  if (!validRoles.includes(role as UserRole)) {
-    badRequest(ctx, '无效的用户角色');
-    return;
-  }
+  if (!validateEnumValue(ctx, body.role, validRoles, '用户角色')) return;
 
-  const existing = await prisma.user.findUnique({ where: { username } });
+  const existing = await prisma.user.findUnique({ where: { username: body.username } });
   if (existing) {
     badRequest(ctx, '用户名已存在');
     return;
   }
 
-  const hashedPassword = await bcrypt.hash(password, config.bcryptSaltRounds);
+  const hashedPassword = await bcrypt.hash(body.password, config.bcryptSaltRounds);
   const user = await prisma.user.create({
-    data: { username, password: hashedPassword, role, name },
+    data: { username: body.username, password: hashedPassword, role: body.role, name: body.name },
     select: { id: true, username: true, role: true, name: true, createdAt: true },
   });
 
@@ -136,26 +139,23 @@ router.post('/', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx)
 });
 
 router.put('/:id', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
   const { role, name, password } = ctx.request.body as {
     role?: string;
     name?: string;
     password?: string;
   };
 
-  const existing = await prisma.user.findUnique({ where: { id } });
-  if (!existing) {
-    notFound(ctx, '用户');
-    return;
-  }
+  const existing = await findOrNotFound(
+    ctx,
+    () => prisma.user.findUnique({ where: { id } }),
+    '用户'
+  );
+  if (!existing) return;
 
   const data: any = {};
   if (role) {
-    const validRoles: UserRole[] = ['ADMIN', 'TEACHER', 'STUDENT'];
-    if (!validRoles.includes(role as UserRole)) {
-      badRequest(ctx, '无效的用户角色');
-      return;
-    }
+    if (!validateEnumValue(ctx, role, validRoles, '用户角色')) return;
     data.role = role;
   }
   if (name) data.name = name;
@@ -171,13 +171,14 @@ router.put('/:id', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ct
 });
 
 router.delete('/:id', authMiddleware, roleMiddleware('ADMIN'), async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
 
-  const existing = await prisma.user.findUnique({ where: { id } });
-  if (!existing) {
-    notFound(ctx, '用户');
-    return;
-  }
+  const existing = await findOrNotFound(
+    ctx,
+    () => prisma.user.findUnique({ where: { id } }),
+    '用户'
+  );
+  if (!existing) return;
 
   await prisma.user.delete({ where: { id } });
   success(ctx);

@@ -1,8 +1,9 @@
 import Router from '@koa/router';
 import prisma from '../lib/prisma';
 import { authMiddleware } from '../middleware/auth';
-import { success, notFound, badRequest } from '../utils/response';
+import { success, badRequest } from '../utils/response';
 import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { parseIdParam, findOrNotFound } from '../utils/routeHelpers';
 import { NotificationType } from '../types';
 
 const router = new Router({ prefix: '/api/notifications' });
@@ -54,15 +55,15 @@ router.get('/unread-count', authMiddleware, async (ctx) => {
 });
 
 router.get('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
   const userId = ctx.state.user.id;
 
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
+  const notification = await findOrNotFound(ctx, () =>
+    prisma.notification.findUnique({
+      where: { id },
+    }), '通知');
 
   if (!notification) {
-    notFound(ctx, '通知');
     return;
   }
 
@@ -75,15 +76,15 @@ router.get('/:id', authMiddleware, async (ctx) => {
 });
 
 router.put('/:id/read', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
   const userId = ctx.state.user.id;
 
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
+  const notification = await findOrNotFound(ctx, () =>
+    prisma.notification.findUnique({
+      where: { id },
+    }), '通知');
 
   if (!notification) {
-    notFound(ctx, '通知');
     return;
   }
 
@@ -112,15 +113,15 @@ router.put('/read-all', authMiddleware, async (ctx) => {
 });
 
 router.delete('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseIdParam(ctx);
   const userId = ctx.state.user.id;
 
-  const notification = await prisma.notification.findUnique({
-    where: { id },
-  });
+  const notification = await findOrNotFound(ctx, () =>
+    prisma.notification.findUnique({
+      where: { id },
+    }), '通知');
 
   if (!notification) {
-    notFound(ctx, '通知');
     return;
   }
 

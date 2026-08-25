@@ -3,6 +3,7 @@ import prisma from '../lib/prisma';
 import { authMiddleware } from '../middleware/auth';
 import { success, notFound, badRequest } from '../utils/response';
 import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { parseIdParam, findOrNotFound } from '../utils/routeHelpers';
 
 const router = new Router({ prefix: '/api/favorites' });
 
@@ -68,14 +69,13 @@ router.post('/tags', authMiddleware, async (ctx) => {
 
 router.put('/tags/:id', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const tagId = Number(ctx.params.id);
+  const tagId = parseIdParam(ctx);
   const { name, color } = ctx.request.body as any;
 
-  const tag = await prisma.questionTag.findUnique({
-    where: { id: tagId },
-  });
+  const tag = await findOrNotFound(ctx, () => prisma.questionTag.findUnique({ where: { id: tagId } }), '标签');
+  if (!tag) return;
 
-  if (!tag || tag.userId !== userId) {
+  if (tag.userId !== userId) {
     notFound(ctx, '标签');
     return;
   }
@@ -109,13 +109,12 @@ router.put('/tags/:id', authMiddleware, async (ctx) => {
 
 router.delete('/tags/:id', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const tagId = Number(ctx.params.id);
+  const tagId = parseIdParam(ctx);
 
-  const tag = await prisma.questionTag.findUnique({
-    where: { id: tagId },
-  });
+  const tag = await findOrNotFound(ctx, () => prisma.questionTag.findUnique({ where: { id: tagId } }), '标签');
+  if (!tag) return;
 
-  if (!tag || tag.userId !== userId) {
+  if (tag.userId !== userId) {
     notFound(ctx, '标签');
     return;
   }
@@ -129,16 +128,10 @@ router.delete('/tags/:id', authMiddleware, async (ctx) => {
 
 router.post('/:questionId', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
+  const questionId = parseIdParam(ctx, 'questionId');
 
-  const question = await prisma.question.findUnique({
-    where: { id: questionId },
-  });
-
-  if (!question) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const question = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id: questionId } }), '题目');
+  if (!question) return;
 
   const existingFavorite = await prisma.favoriteQuestion.findUnique({
     where: {
@@ -166,21 +159,17 @@ router.post('/:questionId', authMiddleware, async (ctx) => {
 
 router.delete('/:questionId', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
+  const questionId = parseIdParam(ctx, 'questionId');
 
-  const favorite = await prisma.favoriteQuestion.findUnique({
+  const favorite = await findOrNotFound(ctx, () => prisma.favoriteQuestion.findUnique({
     where: {
       userId_questionId: {
         userId,
         questionId,
       },
     },
-  });
-
-  if (!favorite) {
-    notFound(ctx, '收藏记录');
-    return;
-  }
+  }), '收藏记录');
+  if (!favorite) return;
 
   await prisma.favoriteQuestion.delete({
     where: { id: favorite.id },
@@ -191,7 +180,7 @@ router.delete('/:questionId', authMiddleware, async (ctx) => {
 
 router.get('/:questionId/status', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
+  const questionId = parseIdParam(ctx, 'questionId');
 
   const favorite = await prisma.favoriteQuestion.findUnique({
     where: {
@@ -300,22 +289,18 @@ router.get('/', authMiddleware, async (ctx) => {
 
 router.post('/:questionId/tags', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
+  const questionId = parseIdParam(ctx, 'questionId');
   const { tagIds, tagNames } = ctx.request.body as any;
 
-  const favorite = await prisma.favoriteQuestion.findUnique({
+  const favorite = await findOrNotFound(ctx, () => prisma.favoriteQuestion.findUnique({
     where: {
       userId_questionId: {
         userId,
         questionId,
       },
     },
-  });
-
-  if (!favorite) {
-    notFound(ctx, '收藏记录');
-    return;
-  }
+  }), '收藏记录');
+  if (!favorite) return;
 
   let resolvedTagIds: number[] = [];
 
@@ -393,22 +378,18 @@ router.post('/:questionId/tags', authMiddleware, async (ctx) => {
 
 router.delete('/:questionId/tags/:tagId', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
-  const tagId = Number(ctx.params.tagId);
+  const questionId = parseIdParam(ctx, 'questionId');
+  const tagId = parseIdParam(ctx, 'tagId');
 
-  const favorite = await prisma.favoriteQuestion.findUnique({
+  const favorite = await findOrNotFound(ctx, () => prisma.favoriteQuestion.findUnique({
     where: {
       userId_questionId: {
         userId,
         questionId,
       },
     },
-  });
-
-  if (!favorite) {
-    notFound(ctx, '收藏记录');
-    return;
-  }
+  }), '收藏记录');
+  if (!favorite) return;
 
   const favoriteTag = await prisma.favoriteQuestionTag.findUnique({
     where: {
