@@ -1,5 +1,6 @@
 import prisma from '../lib/prisma';
 import { Prisma } from '@prisma/client';
+import { HttpError } from '../utils/errors';
 import {
   MonitorLogType,
   ExamMonitorDetail,
@@ -50,11 +51,11 @@ export async function recordTabSwitch(
   });
 
   if (!examRecord) {
-    throw new Error('考试记录不存在');
+    throw new HttpError(400, '考试记录不存在');
   }
 
   if (examRecord.status !== 'IN_PROGRESS') {
-    throw new Error('考试未进行中');
+    throw new HttpError(400, '考试未进行中');
   }
 
   const updatedRecord = await prisma.examRecord.update({
@@ -306,7 +307,7 @@ export async function getExamMonitorDetail(
     };
   });
 
-  const { isAbnormal, reasons } = calculateAbnormalStatusLegacy(record, examDuration);
+  const { isAbnormal, reasons } = calculateAbnormalStatus(record, examDuration);
   const abnormalDetails = calculateAbnormalDetails(record, examConfig, examDuration);
   const ipAddresses = extractIpAddresses(record.sessions);
 
@@ -353,7 +354,7 @@ export async function getExamMonitorList(examId: number): Promise<{
   });
 
   if (!exam) {
-    throw new Error('考试不存在');
+    throw new HttpError(404, '考试不存在');
   }
 
   const examConfig = getExamMonitorConfig(exam);
@@ -391,7 +392,7 @@ export async function getExamMonitorList(examId: number): Promise<{
       };
     });
 
-    const { isAbnormal, reasons } = calculateAbnormalStatusLegacy(record, examDuration);
+    const { isAbnormal, reasons } = calculateAbnormalStatus(record, examDuration);
     const abnormalDetails = calculateAbnormalDetails(record, examConfig, examDuration);
     const ipAddresses = extractIpAddresses(record.sessions);
 
@@ -441,6 +442,19 @@ export async function getExamMonitorList(examId: number): Promise<{
     },
     stats,
     list: monitorList,
+  };
+}
+
+/** 监控总览：在监控列表基础上附加预约人数（GET /:id/monitor 使用） */
+export async function getExamMonitorOverview(examId: number) {
+  const result = await getExamMonitorList(examId);
+  const reservationCount = await prisma.examReservation.count({ where: { examId } });
+  return {
+    ...result,
+    stats: {
+      ...result.stats,
+      reservationCount,
+    },
   };
 }
 
@@ -554,7 +568,7 @@ function formatDuration(seconds: number): string {
   return `${secs}秒`;
 }
 
-function calculateAbnormalStatusLegacy(
+export function calculateAbnormalStatus(
   record: any,
   examDurationMinutes: number
 ): { isAbnormal: boolean; reasons: string[] } {
