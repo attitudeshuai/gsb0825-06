@@ -256,6 +256,60 @@ export function extractIpAddresses(sessions: any[]): string[] {
   return Array.from(ips);
 }
 
+function buildSessionsWithDuration(sessions: any[]): any[] {
+  return sessions.map((session: any) => {
+    const endTime = session.exitTime ? new Date(session.exitTime) : new Date();
+    const duration = Math.floor(
+      (endTime.getTime() - new Date(session.enterTime).getTime()) / 1000
+    );
+    return {
+      id: session.id,
+      enterTime: session.enterTime,
+      exitTime: session.exitTime,
+      ipAddress: session.ipAddress,
+      duration,
+    };
+  });
+}
+
+function extractSuspiciousReasons(record: any): string[] {
+  const suspiciousReasons: string[] = [];
+  if (record.isSuspicious && record.suspiciousReasons) {
+    const reasonsArr = record.suspiciousReasons as unknown;
+    if (Array.isArray(reasonsArr)) {
+      suspiciousReasons.push(...(reasonsArr as string[]));
+    }
+  }
+  return suspiciousReasons;
+}
+
+export function buildMonitorDetail(record: any, examConfig: ExamMonitorConfig, examDuration: number): ExamMonitorDetail {
+  const { isAbnormal, reasons } = calculateAbnormalStatusLegacy(record, examDuration);
+
+  return {
+    id: record.id,
+    userId: record.userId,
+    username: record.user.username,
+    name: record.user.name,
+    status: record.status,
+    startTime: record.startTime,
+    submitTime: record.submitTime,
+    enterCount: record.enterCount || 0,
+    totalActiveTime: record.totalActiveTime || 0,
+    totalActiveTimeFormatted: formatDuration(record.totalActiveTime || 0),
+    examDuration,
+    isAbnormal,
+    abnormalReasons: reasons,
+    sessions: buildSessionsWithDuration(record.sessions),
+    tabSwitchCount: record.tabSwitchCount || 0,
+    ipChangeCount: record.ipChangeCount || 0,
+    isSuspicious: record.isSuspicious || false,
+    suspiciousReasons: extractSuspiciousReasons(record),
+    ipAddresses: extractIpAddresses(record.sessions),
+    abnormalDetails: calculateAbnormalDetails(record, examConfig, examDuration),
+  };
+}
+
 export async function getExamMonitorDetail(
   examId: number,
   userId: number
@@ -292,54 +346,7 @@ export async function getExamMonitorDetail(
   const examConfig = getExamMonitorConfig(exam);
   const examDuration = exam.paper?.duration || 0;
 
-  const sessionsWithDuration = record.sessions.map((session: any) => {
-    const endTime = session.exitTime ? new Date(session.exitTime) : new Date();
-    const duration = Math.floor(
-      (endTime.getTime() - new Date(session.enterTime).getTime()) / 1000
-    );
-    return {
-      id: session.id,
-      enterTime: session.enterTime,
-      exitTime: session.exitTime,
-      ipAddress: session.ipAddress,
-      duration,
-    };
-  });
-
-  const { isAbnormal, reasons } = calculateAbnormalStatusLegacy(record, examDuration);
-  const abnormalDetails = calculateAbnormalDetails(record, examConfig, examDuration);
-  const ipAddresses = extractIpAddresses(record.sessions);
-
-  const suspiciousReasons: string[] = [];
-  if (record.isSuspicious && record.suspiciousReasons) {
-    const reasonsArr = record.suspiciousReasons as unknown;
-    if (Array.isArray(reasonsArr)) {
-      suspiciousReasons.push(...(reasonsArr as string[]));
-    }
-  }
-
-  return {
-    id: record.id,
-    userId: record.userId,
-    username: record.user.username,
-    name: record.user.name,
-    status: record.status,
-    startTime: record.startTime,
-    submitTime: record.submitTime,
-    enterCount: record.enterCount || 0,
-    totalActiveTime: record.totalActiveTime || 0,
-    totalActiveTimeFormatted: formatDuration(record.totalActiveTime || 0),
-    examDuration,
-    isAbnormal,
-    abnormalReasons: reasons,
-    sessions: sessionsWithDuration,
-    tabSwitchCount: record.tabSwitchCount || 0,
-    ipChangeCount: record.ipChangeCount || 0,
-    isSuspicious: record.isSuspicious || false,
-    suspiciousReasons,
-    ipAddresses,
-    abnormalDetails,
-  };
+  return buildMonitorDetail(record, examConfig, examDuration);
 }
 
 export async function getExamMonitorList(examId: number): Promise<{
@@ -376,56 +383,9 @@ export async function getExamMonitorList(examId: number): Promise<{
     orderBy: { id: 'asc' },
   });
 
-  const monitorList: ExamMonitorDetail[] = records.map((record: any) => {
-    const sessionsWithDuration = record.sessions.map((session: any) => {
-      const endTime = session.exitTime ? new Date(session.exitTime) : new Date();
-      const duration = Math.floor(
-        (endTime.getTime() - new Date(session.enterTime).getTime()) / 1000
-      );
-      return {
-        id: session.id,
-        enterTime: session.enterTime,
-        exitTime: session.exitTime,
-        ipAddress: session.ipAddress,
-        duration,
-      };
-    });
-
-    const { isAbnormal, reasons } = calculateAbnormalStatusLegacy(record, examDuration);
-    const abnormalDetails = calculateAbnormalDetails(record, examConfig, examDuration);
-    const ipAddresses = extractIpAddresses(record.sessions);
-
-    const suspiciousReasons: string[] = [];
-    if (record.isSuspicious && record.suspiciousReasons) {
-      const reasonsArr = record.suspiciousReasons as unknown;
-      if (Array.isArray(reasonsArr)) {
-        suspiciousReasons.push(...(reasonsArr as string[]));
-      }
-    }
-
-    return {
-      id: record.id,
-      userId: record.userId,
-      username: record.user.username,
-      name: record.user.name,
-      status: record.status,
-      startTime: record.startTime,
-      submitTime: record.submitTime,
-      enterCount: record.enterCount || 0,
-      totalActiveTime: record.totalActiveTime || 0,
-      totalActiveTimeFormatted: formatDuration(record.totalActiveTime || 0),
-      examDuration,
-      isAbnormal,
-      abnormalReasons: reasons,
-      sessions: sessionsWithDuration,
-      tabSwitchCount: record.tabSwitchCount || 0,
-      ipChangeCount: record.ipChangeCount || 0,
-      isSuspicious: record.isSuspicious || false,
-      suspiciousReasons,
-      ipAddresses,
-      abnormalDetails,
-    };
-  });
+  const monitorList: ExamMonitorDetail[] = records.map((record: any) =>
+    buildMonitorDetail(record, examConfig, examDuration)
+  );
 
   const stats = calculateMonitorStats(monitorList);
 

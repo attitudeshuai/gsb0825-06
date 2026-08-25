@@ -8,7 +8,7 @@ import {
   WrongQuestionStat,
   ActivityCalendarItem,
 } from '../types';
-import { roundToTwo } from './paperService';
+import { roundToTwo } from '../utils/number';
 
 const DEFAULT_RECENT_DAYS = 30;
 const PASS_SCORE_RATE = 0.6;

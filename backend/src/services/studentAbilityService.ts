@@ -6,7 +6,7 @@ import {
   RecommendedQuestion,
   StudentAbilityAnalysis,
 } from '../types';
-import { roundToTwo } from './paperService';
+import { roundToTwo } from '../utils/number';
 
 const FULL_MARK = 100;
 const DEFAULT_RECOMMEND_COUNT = 5;

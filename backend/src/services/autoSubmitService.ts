@@ -1,5 +1,5 @@
 import prisma from '../lib/prisma';
-import { calculateExamScore, getWrongQuestions } from './paperService';
+import { calculateExamScore, getWrongQuestions } from './scoringService';
 
 const AUTO_SUBMIT_INTERVAL = 10 * 1000;
 let autoSubmitTimer: NodeJS.Timeout | null = null;
@@ -8,15 +8,19 @@ interface SubmitExamRecordParams {
   exam: any;
   record: any;
   isAuto?: boolean;
+  answers?: Record<number, string>;
 }
 
 export async function submitExamRecord({
   exam,
   record,
   isAuto = false,
+  answers: answersOverride,
 }: SubmitExamRecordParams): Promise<any> {
   const now = new Date();
-  const answers = record.answers as Record<number, string> | undefined;
+  const answers = (answersOverride !== undefined
+    ? answersOverride
+    : record.answers) as Record<number, string> | undefined;
   const paperItems = exam.paper?.items || [];
 
   let totalScore = 0;
