@@ -2,7 +2,7 @@ import Router from '@koa/router';
 import prisma from '../lib/prisma';
 import { authMiddleware } from '../middleware/auth';
 import { success, notFound, badRequest } from '../utils/response';
-import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { parseId, findOrNotFound, listPaginated } from '../utils/http';
 
 const router = new Router({ prefix: '/api/favorites' });
 
@@ -68,7 +68,7 @@ router.post('/tags', authMiddleware, async (ctx) => {
 
 router.put('/tags/:id', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const tagId = Number(ctx.params.id);
+  const tagId = parseId(ctx);
   const { name, color } = ctx.request.body as any;
 
   const tag = await prisma.questionTag.findUnique({
@@ -109,7 +109,7 @@ router.put('/tags/:id', authMiddleware, async (ctx) => {
 
 router.delete('/tags/:id', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const tagId = Number(ctx.params.id);
+  const tagId = parseId(ctx);
 
   const tag = await prisma.questionTag.findUnique({
     where: { id: tagId },
@@ -129,16 +129,10 @@ router.delete('/tags/:id', authMiddleware, async (ctx) => {
 
 router.post('/:questionId', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
+  const questionId = parseId(ctx, 'questionId');
 
-  const question = await prisma.question.findUnique({
-    where: { id: questionId },
-  });
-
-  if (!question) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const question = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id: questionId } }), '题目');
+  if (!question) return;
 
   const existingFavorite = await prisma.favoriteQuestion.findUnique({
     where: {
@@ -166,7 +160,7 @@ router.post('/:questionId', authMiddleware, async (ctx) => {
 
 router.delete('/:questionId', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
+  const questionId = parseId(ctx, 'questionId');
 
   const favorite = await prisma.favoriteQuestion.findUnique({
     where: {
@@ -191,7 +185,7 @@ router.delete('/:questionId', authMiddleware, async (ctx) => {
 
 router.get('/:questionId/status', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
+  const questionId = parseId(ctx, 'questionId');
 
   const favorite = await prisma.favoriteQuestion.findUnique({
     where: {
@@ -226,7 +220,6 @@ router.get('/:questionId/status', authMiddleware, async (ctx) => {
 });
 
 router.get('/', authMiddleware, async (ctx) => {
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
   const userId = ctx.state.user.id;
   const tagId = ctx.query.tagId ? Number(ctx.query.tagId) : undefined;
   const subject = ctx.query.subject as string;
@@ -251,56 +244,58 @@ router.get('/', authMiddleware, async (ctx) => {
     };
   }
 
-  const [total, favorites] = await Promise.all([
-    prisma.favoriteQuestion.count({
-      where,
-    }),
-    prisma.favoriteQuestion.findMany({
-      where,
-      include: {
-        question: {
-          select: {
-            id: true,
-            type: true,
-            content: true,
-            options: true,
-            score: true,
-            analysis: true,
-            subject: true,
-            difficulty: true,
-          },
-        },
-        tags: {
+  const result = await listPaginated(
+    ctx,
+    {
+      count: () => prisma.favoriteQuestion.count({ where }),
+      findMany: ({ skip, take }) =>
+        prisma.favoriteQuestion.findMany({
+          where,
           include: {
-            tag: {
+            question: {
               select: {
                 id: true,
-                name: true,
-                color: true,
+                type: true,
+                content: true,
+                options: true,
+                score: true,
+                analysis: true,
+                subject: true,
+                difficulty: true,
+              },
+            },
+            tags: {
+              include: {
+                tag: {
+                  select: {
+                    id: true,
+                    name: true,
+                    color: true,
+                  },
+                },
               },
             },
           },
-        },
-      },
-      skip,
-      take,
-      orderBy: { createdAt: 'desc' },
-    }),
-  ]);
+          skip,
+          take,
+          orderBy: { createdAt: 'desc' },
+        }),
+    },
+    (favorites) =>
+      favorites.map((fav) => ({
+        id: fav.id,
+        createdAt: fav.createdAt,
+        question: fav.question,
+        tags: fav.tags.map((t) => t.tag),
+      })),
+  );
 
-  const list = favorites.map((fav) => ({
-    id: fav.id,
-    createdAt: fav.createdAt,
-    question: fav.question,
-    tags: fav.tags.map((t) => t.tag),
-  }));
-
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  success(ctx, result);
 });
 
 router.post('/:questionId/tags', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
+  const questionId = parseId(ctx, 'questionId');
   const { tagIds, tagNames } = ctx.request.body as any;
 
   const favorite = await prisma.favoriteQuestion.findUnique({
@@ -393,8 +388,8 @@ router.post('/:questionId/tags', authMiddleware, async (ctx) => {
 
 router.delete('/:questionId/tags/:tagId', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
-  const questionId = Number(ctx.params.questionId);
-  const tagId = Number(ctx.params.tagId);
+  const questionId = parseId(ctx, 'questionId');
+  const tagId = parseId(ctx, 'tagId');
 
   const favorite = await prisma.favoriteQuestion.findUnique({
     where: {

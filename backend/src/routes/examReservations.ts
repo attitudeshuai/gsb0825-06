@@ -1,8 +1,8 @@
 import Router from '@koa/router';
 import prisma from '../lib/prisma';
 import { authMiddleware, roleMiddleware } from '../middleware/auth';
-import { success, badRequest, notFound } from '../utils/response';
-import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { success, badRequest } from '../utils/response';
+import { parseId, findOrNotFound, listPaginated } from '../utils/http';
 import {
   sendReservationSuccessNotification,
   sendReservationCancelNotification,
@@ -11,14 +11,11 @@ import {
 const router = new Router({ prefix: '/api/exam-reservations' });
 
 router.post('/:examId', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.examId);
+  const examId = parseId(ctx, 'examId');
   const userId = ctx.state.user.id;
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
-  if (!exam) {
-    notFound(ctx, '考试');
-    return;
-  }
+  const exam = await findOrNotFound(ctx, () => prisma.exam.findUnique({ where: { id: examId } }), '考试');
+  if (!exam) return;
 
   if (exam.status !== 'PUBLISHED') {
     badRequest(ctx, '考试未发布，无法预约');
@@ -54,14 +51,11 @@ router.post('/:examId', authMiddleware, async (ctx) => {
 });
 
 router.delete('/:examId', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.examId);
+  const examId = parseId(ctx, 'examId');
   const userId = ctx.state.user.id;
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
-  if (!exam) {
-    notFound(ctx, '考试');
-    return;
-  }
+  const exam = await findOrNotFound(ctx, () => prisma.exam.findUnique({ where: { id: examId } }), '考试');
+  if (!exam) return;
 
   const existing = await prisma.examReservation.findUnique({
     where: { examId_userId: { examId, userId } },
@@ -89,7 +83,6 @@ router.delete('/:examId', authMiddleware, async (ctx) => {
 });
 
 router.get('/mine', authMiddleware, async (ctx) => {
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
   const userId = ctx.state.user.id;
   const status = ctx.query.status as string;
 
@@ -98,77 +91,75 @@ router.get('/mine', authMiddleware, async (ctx) => {
     where.exam = { status };
   }
 
-  const [total, list] = await Promise.all([
-    prisma.examReservation.count({ where }),
-    prisma.examReservation.findMany({
-      where,
-      include: {
-        exam: {
+  const result = await listPaginated(
+    ctx,
+    {
+      count: () => prisma.examReservation.count({ where }),
+      findMany: ({ skip, take }) =>
+        prisma.examReservation.findMany({
+          where,
           include: {
-            paper: { select: { id: true, title: true, totalScore: true, duration: true } },
-            user: { select: { id: true, name: true } },
+            exam: {
+              include: {
+                paper: { select: { id: true, title: true, totalScore: true, duration: true } },
+                user: { select: { id: true, name: true } },
+              },
+            },
           },
-        },
-      },
-      skip,
-      take,
-      orderBy: { exam: { startTime: 'asc' } },
-    }),
-  ]);
+          skip,
+          take,
+          orderBy: { exam: { startTime: 'asc' } },
+        }),
+    },
+    (list) =>
+      list.map((reservation: any) => {
+        const exam = reservation.exam;
+        const now = new Date();
+        let examStatus = exam.status;
+        if (exam.status === 'PUBLISHED' && now > exam.endTime) {
+          examStatus = 'ENDED';
+        }
+        return {
+          ...reservation,
+          exam: {
+            ...exam,
+            status: examStatus,
+          },
+        };
+      }),
+  );
 
-  const listWithStatus = list.map((reservation: any) => {
-    const exam = reservation.exam;
-    const now = new Date();
-    let examStatus = exam.status;
-    if (exam.status === 'PUBLISHED' && now > exam.endTime) {
-      examStatus = 'ENDED';
-    }
-    return {
-      ...reservation,
-      exam: {
-        ...exam,
-        status: examStatus,
-      },
-    };
-  });
-
-  success(ctx, buildPaginatedResult(listWithStatus, total, page, pageSize));
+  success(ctx, result);
 });
 
 router.get('/exam/:examId', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.examId);
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
+  const examId = parseId(ctx, 'examId');
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
-  if (!exam) {
-    notFound(ctx, '考试');
-    return;
-  }
+  const exam = await findOrNotFound(ctx, () => prisma.exam.findUnique({ where: { id: examId } }), '考试');
+  if (!exam) return;
 
-  const [total, list] = await Promise.all([
-    prisma.examReservation.count({ where: { examId } }),
-    prisma.examReservation.findMany({
-      where: { examId },
-      include: {
-        user: { select: { id: true, username: true, name: true } },
-      },
-      skip,
-      take,
-      orderBy: { createdAt: 'asc' },
-    }),
-  ]);
+  const result = await listPaginated(ctx, {
+    count: () => prisma.examReservation.count({ where: { examId } }),
+    findMany: ({ skip, take }) =>
+      prisma.examReservation.findMany({
+        where: { examId },
+        include: {
+          user: { select: { id: true, username: true, name: true } },
+        },
+        skip,
+        take,
+        orderBy: { createdAt: 'asc' },
+      }),
+  });
 
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  success(ctx, result);
 });
 
 router.get('/exam/:examId/count', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.examId);
+  const examId = parseId(ctx, 'examId');
 
-  const exam = await prisma.exam.findUnique({ where: { id: examId } });
-  if (!exam) {
-    notFound(ctx, '考试');
-    return;
-  }
+  const exam = await findOrNotFound(ctx, () => prisma.exam.findUnique({ where: { id: examId } }), '考试');
+  if (!exam) return;
 
   const count = await prisma.examReservation.count({ where: { examId } });
 

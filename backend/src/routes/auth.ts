@@ -4,6 +4,7 @@ import prisma from '../lib/prisma';
 import { generateToken } from '../utils/jwt';
 import { authMiddleware } from '../middleware/auth';
 import { success, badRequest, notFound } from '../utils/response';
+import { requireFields } from '../utils/validation';
 import { config } from '../config';
 import { LoginResponse, UserResponse } from '../types';
 
@@ -12,10 +13,7 @@ const router = new Router({ prefix: '/api/auth' });
 router.post('/login', async (ctx) => {
   const { username, password } = ctx.request.body as { username?: string; password?: string };
 
-  if (!username || !password) {
-    badRequest(ctx, '用户名和密码不能为空');
-    return;
-  }
+  if (!requireFields(ctx, [username, password], '用户名和密码不能为空')) return;
 
   const user = await prisma.user.findUnique({ where: { username } });
   if (!user) {
@@ -23,7 +21,7 @@ router.post('/login', async (ctx) => {
     return;
   }
 
-  const valid = await bcrypt.compare(password, user.password);
+  const valid = await bcrypt.compare(password!, user.password);
   if (!valid) {
     badRequest(ctx, '密码错误');
     return;

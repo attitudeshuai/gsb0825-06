@@ -3,7 +3,9 @@ import multer from '@koa/multer';
 import prisma from '../lib/prisma';
 import { authMiddleware, roleMiddleware } from '../middleware/auth';
 import { success, badRequest, notFound } from '../utils/response';
-import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { buildPaginatedResult } from '../utils/pagination';
+import { parseId, findOrNotFound, listPaginated } from '../utils/http';
+import { requireFields, ensureEnum, ensureOptionalEnum } from '../utils/validation';
 import { QuestionType, Difficulty, QuestionDiff } from '../types';
 import { importQuestionsFromFile, generateTemplateBuffer, getImportTemplate } from '../services/questionImportService';
 
@@ -50,7 +52,6 @@ const validQuestionTypes: QuestionType[] = ['SINGLE_CHOICE', 'MULTIPLE_CHOICE', 
 const validDifficulties: Difficulty[] = ['EASY', 'MEDIUM', 'HARD'];
 
 router.get('/', async (ctx) => {
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
   const type = ctx.query.type as string;
   const subject = ctx.query.subject as string;
   const difficulty = ctx.query.difficulty as string;
@@ -58,40 +59,35 @@ router.get('/', async (ctx) => {
 
   const where: any = {};
   if (type) {
-    if (!validQuestionTypes.includes(type as QuestionType)) {
-      badRequest(ctx, '无效的题目类型');
-      return;
-    }
+    if (!ensureOptionalEnum(ctx, type, validQuestionTypes, '无效的题目类型')) return;
     where.type = type;
   }
   if (subject) where.subject = subject;
   if (difficulty) {
-    if (!validDifficulties.includes(difficulty as Difficulty)) {
-      badRequest(ctx, '无效的难度级别');
-      return;
-    }
+    if (!ensureOptionalEnum(ctx, difficulty, validDifficulties, '无效的难度级别')) return;
     where.difficulty = difficulty;
   }
   if (keyword) {
     where.content = { contains: keyword };
   }
 
-  const [total, list] = await Promise.all([
-    prisma.question.count({ where }),
-    prisma.question.findMany({
-      where,
-      include: { user: { select: { id: true, name: true } } },
-      skip,
-      take,
-      orderBy: { id: 'desc' },
-    }),
-  ]);
+  const result = await listPaginated(ctx, {
+    count: () => prisma.question.count({ where }),
+    findMany: ({ skip, take }) =>
+      prisma.question.findMany({
+        where,
+        include: { user: { select: { id: true, name: true } } },
+        skip,
+        take,
+        orderBy: { id: 'desc' },
+      }),
+  });
 
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  success(ctx, result);
 });
 
 router.get('/:id', async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const question = await prisma.question.findUnique({
     where: { id },
     include: { user: { select: { id: true, name: true } } },
@@ -118,20 +114,11 @@ router.post('/', authMiddleware, async (ctx) => {
   };
   const userId = ctx.state.user.id;
 
-  if (!type || !content || !answer || !subject) {
-    badRequest(ctx, '缺少必填字段');
-    return;
-  }
+  if (!requireFields(ctx, [type, content, answer, subject])) return;
 
-  if (!validQuestionTypes.includes(type as QuestionType)) {
-    badRequest(ctx, '无效的题目类型');
-    return;
-  }
+  if (!ensureEnum(ctx, type, validQuestionTypes, '无效的题目类型')) return;
 
-  if (difficulty && !validDifficulties.includes(difficulty as Difficulty)) {
-    badRequest(ctx, '无效的难度级别');
-    return;
-  }
+  if (!ensureOptionalEnum(ctx, difficulty, validDifficulties, '无效的难度级别')) return;
 
   if ((type === 'SINGLE_CHOICE' || type === 'MULTIPLE_CHOICE') && (!options || options.length === 0)) {
     badRequest(ctx, '选择题必须提供选项');
@@ -140,13 +127,13 @@ router.post('/', authMiddleware, async (ctx) => {
 
   const question = await prisma.question.create({
     data: {
-      type,
-      content,
+      type: type!,
+      content: content!,
       options: options as any,
-      answer,
+      answer: answer!,
       score: score || 2,
       analysis: analysis || null,
-      subject,
+      subject: subject!,
       difficulty: difficulty || 'MEDIUM',
       createdBy: userId,
     },
@@ -156,7 +143,7 @@ router.post('/', authMiddleware, async (ctx) => {
 });
 
 router.put('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const userId = ctx.state.user.id;
   const { type, content, options, answer, score, analysis, subject, difficulty, remark } = ctx.request.body as {
     type?: string;
@@ -170,21 +157,12 @@ router.put('/:id', authMiddleware, async (ctx) => {
     remark?: string;
   };
 
-  const existing = await prisma.question.findUnique({ where: { id } });
-  if (!existing) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const existing = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id } }), '题目');
+  if (!existing) return;
 
-  if (type && !validQuestionTypes.includes(type as QuestionType)) {
-    badRequest(ctx, '无效的题目类型');
-    return;
-  }
+  if (!ensureOptionalEnum(ctx, type, validQuestionTypes, '无效的题目类型')) return;
 
-  if (difficulty && !validDifficulties.includes(difficulty as Difficulty)) {
-    badRequest(ctx, '无效的难度级别');
-    return;
-  }
+  if (!ensureOptionalEnum(ctx, difficulty, validDifficulties, '无效的难度级别')) return;
 
   const data: any = {};
   if (type !== undefined) data.type = type;
@@ -233,26 +211,20 @@ router.put('/:id', authMiddleware, async (ctx) => {
 });
 
 router.delete('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
 
-  const existing = await prisma.question.findUnique({ where: { id } });
-  if (!existing) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const existing = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id } }), '题目');
+  if (!existing) return;
 
   await prisma.question.delete({ where: { id } });
   success(ctx);
 });
 
 router.get('/:id/history', authMiddleware, roleMiddleware('TEACHER', 'ADMIN'), async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
 
-  const question = await prisma.question.findUnique({ where: { id } });
-  if (!question) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const question = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id } }), '题目');
+  if (!question) return;
 
   const historyList = await prisma.questionHistory.findMany({
     where: { questionId: id },
@@ -268,14 +240,11 @@ router.get('/:id/history', authMiddleware, roleMiddleware('TEACHER', 'ADMIN'), a
 });
 
 router.get('/:id/history/:historyId', authMiddleware, roleMiddleware('TEACHER', 'ADMIN'), async (ctx) => {
-  const id = Number(ctx.params.id);
-  const historyId = Number(ctx.params.historyId);
+  const id = parseId(ctx);
+  const historyId = parseId(ctx, 'historyId');
 
-  const question = await prisma.question.findUnique({ where: { id } });
-  if (!question) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const question = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id } }), '题目');
+  if (!question) return;
 
   const history = await prisma.questionHistory.findUnique({
     where: { id: historyId },
@@ -309,16 +278,13 @@ router.get('/:id/history/:historyId', authMiddleware, roleMiddleware('TEACHER', 
 });
 
 router.post('/:id/history/:historyId/revert', authMiddleware, roleMiddleware('TEACHER', 'ADMIN'), async (ctx) => {
-  const id = Number(ctx.params.id);
-  const historyId = Number(ctx.params.historyId);
+  const id = parseId(ctx);
+  const historyId = parseId(ctx, 'historyId');
   const userId = ctx.state.user.id;
   const { remark } = ctx.request.body as { remark?: string };
 
-  const question = await prisma.question.findUnique({ where: { id } });
-  if (!question) {
-    notFound(ctx, '题目');
-    return;
-  }
+  const question = await findOrNotFound(ctx, () => prisma.question.findUnique({ where: { id } }), '题目');
+  if (!question) return;
 
   const history = await prisma.questionHistory.findUnique({
     where: { id: historyId },

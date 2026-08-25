@@ -3,15 +3,20 @@ import prisma from '../lib/prisma';
 import { authMiddleware, roleMiddleware } from '../middleware/auth';
 import { success, badRequest, notFound } from '../utils/response';
 import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { parseId } from '../utils/http';
+import { sendCsv, sendXlsx } from '../utils/export';
+import { validExamStatuses } from '../constants/exam';
 import {
   calculateExamScore,
   getWrongQuestions,
-  buildScoreRanges,
-  calculateScoreDistribution,
-  calculateQuestionStats,
-  calculateDimensionStats,
-  roundToTwo,
 } from '../services/paperService';
+import { loadExamRankingData, computeRankingStats } from '../services/examRankingService';
+import { computeExamStatistics } from '../services/examStatisticsService';
+import {
+  buildRankingCsvExport,
+  buildRankingXlsxExport,
+  buildMonitorCsvExport,
+} from '../services/examExportService';
 import {
   autoSubmitExam,
   calculateRemainingTime,
@@ -26,11 +31,9 @@ import {
   checkAndUpdateSuspiciousStatus,
   getExamMonitorDetail,
 } from '../services/examMonitorService';
-import { ExamStatus, ExamRecordStatus, ExamMonitorItem, ExamRankItem, ExamRankingOverview, StudentExamRankResult, ExamMonitorDetail } from '../types';
+import { ExamStatus, StudentExamRankResult } from '../types';
 
 const router = new Router({ prefix: '/api/exams' });
-
-const validExamStatuses: ExamStatus[] = ['DRAFT', 'PUBLISHED', 'ENDED'];
 
 router.get('/', authMiddleware, async (ctx) => {
   const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
@@ -90,7 +93,7 @@ router.get('/', authMiddleware, async (ctx) => {
 });
 
 router.get('/:id', authMiddleware, async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const user = ctx.state.user;
   const exam = await prisma.exam.findUnique({
     where: { id },
@@ -211,7 +214,7 @@ router.post('/', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx)
 });
 
 router.put('/:id', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
   const { title, paperId, startTime, endTime, status, autoSubmit, monitorEnabled, maxTabSwitchCount, maxIpChangeCount } = ctx.request.body as {
     title?: string;
     paperId?: number;
@@ -273,7 +276,7 @@ router.put('/:id', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ct
 });
 
 router.delete('/:id', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const id = Number(ctx.params.id);
+  const id = parseId(ctx);
 
   const existing = await prisma.exam.findUnique({ where: { id } });
   if (!existing) {
@@ -286,7 +289,7 @@ router.delete('/:id', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async 
 });
 
 router.post('/:id/start', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const userId = ctx.state.user.id;
   const ipAddress = ctx.ip || ctx.request.ip;
   const userAgent = ctx.headers['user-agent'] || null;
@@ -373,7 +376,7 @@ router.post('/:id/start', authMiddleware, async (ctx) => {
 });
 
 router.post('/:id/submit', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const userId = ctx.state.user.id;
   const { answers } = ctx.request.body as { answers?: Record<number, string> };
 
@@ -479,7 +482,7 @@ router.post('/:id/submit', authMiddleware, async (ctx) => {
 });
 
 router.get('/:id/result', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const userId = ctx.state.user.id;
 
   const record = await prisma.examRecord.findUnique({
@@ -552,7 +555,7 @@ router.get('/:id/result', authMiddleware, async (ctx) => {
 });
 
 router.get('/:id/records', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
 
   const exam = await prisma.exam.findUnique({ where: { id: examId } });
   if (!exam) {
@@ -572,31 +575,17 @@ router.get('/:id/records', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), a
 });
 
 router.get('/:id/ranking', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
 
-  const exam = await prisma.exam.findUnique({
-    where: { id: examId },
-    include: { paper: { select: { id: true, title: true, totalScore: true, duration: true } } },
-  });
+  const { exam, allRecords, submittedRecords, ranking } = await loadExamRankingData(examId);
 
   if (!exam) {
     notFound(ctx, '考试');
     return;
   }
 
-  const totalScore = exam.paper?.totalScore || 100;
-
-  const allRecords = await prisma.examRecord.findMany({
-    where: { examId },
-    include: { user: { select: { id: true, username: true, name: true } } },
-  });
-
-  const submittedRecords = allRecords.filter(
-    (r: any) => r.status === 'SUBMITTED' || r.status === 'GRADED'
-  );
-
-  const { rankList, overview } = computeRankingStats(submittedRecords, totalScore);
+  const { rankList, overview } = ranking;
 
   const total = rankList.length;
   const paginatedList = rankList.slice(skip, skip + take);
@@ -616,108 +605,36 @@ router.get('/:id/ranking', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), a
 });
 
 router.get('/:id/ranking/export', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const format = (ctx.query.format as string) || 'xlsx';
 
-  const exam = await prisma.exam.findUnique({
-    where: { id: examId },
-    include: { paper: { select: { id: true, title: true, totalScore: true, duration: true } } },
-  });
+  const { exam, totalScore, allRecords, submittedRecords, ranking } = await loadExamRankingData(examId);
 
   if (!exam) {
     notFound(ctx, '考试');
     return;
   }
 
-  const totalScore = exam.paper?.totalScore || 100;
-
-  const allRecords = await prisma.examRecord.findMany({
-    where: { examId },
-    include: { user: { select: { id: true, username: true, name: true } } },
-  });
-
-  const submittedRecords = allRecords.filter(
-    (r: any) => r.status === 'SUBMITTED' || r.status === 'GRADED'
-  );
-
-  const { rankList, overview } = computeRankingStats(submittedRecords, totalScore);
-
-  const statusMap: Record<string, string> = {
-    NOT_STARTED: '未开始',
-    IN_PROGRESS: '进行中',
-    SUBMITTED: '已提交',
-    GRADED: '已批改',
+  const exportInput = {
+    examTitle: exam.title,
+    totalScore,
+    rankList: ranking.rankList,
+    overview: ranking.overview,
+    submittedCount: submittedRecords.length,
+    participantCount: allRecords.length,
   };
 
-  const headers = ['排名', '学生姓名', '学号/用户名', '分数', '满分', '提交时间', '状态'];
-
-  const rows = rankList.map((item) => [
-    String(item.rank),
-    item.name,
-    item.username,
-    String(item.totalScore),
-    String(totalScore),
-    item.submitTime ? new Date(item.submitTime).toLocaleString('zh-CN') : '-',
-    statusMap[item.status] || item.status,
-  ]);
-
-  const examTitle = exam.title.replace(/[\\/:*?"<>|]/g, '_');
-  const dateStr = new Date().toLocaleDateString('zh-CN').replace(/\//g, '-');
-
   if (format === 'csv') {
-    const csvContent = [headers, ...rows]
-      .map((row) => row.map((cell) => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-
-    const bom = '\uFEFF';
-    const fileName = `考试排名_${examTitle}_${dateStr}.csv`;
-
-    ctx.set('Content-Type', 'text/csv; charset=utf-8');
-    ctx.set('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
-    ctx.body = bom + csvContent;
+    const { rows, fileName } = buildRankingCsvExport(exportInput);
+    sendCsv(ctx, rows, fileName);
   } else {
-    const XLSX = await import('xlsx');
-
-    const summaryRows = [
-      ['考试名称', exam.title],
-      ['总分', String(totalScore)],
-      ['参考人数', String(allRecords.length)],
-      ['已提交人数', String(submittedRecords.length)],
-      ['平均分', String(overview.avgScore)],
-      ['最高分', String(overview.highestScore)],
-      ['最低分', String(overview.lowestScore)],
-      ['及格率', `${(overview.passRate * 100).toFixed(2)}%`],
-      ['及格分数', String(overview.passScore)],
-      [],
-    ];
-
-    const wsData = [...summaryRows, headers, ...rows];
-    const ws = XLSX.utils.aoa_to_sheet(wsData);
-
-    ws['!cols'] = [
-      { wch: 8 },
-      { wch: 12 },
-      { wch: 15 },
-      { wch: 10 },
-      { wch: 10 },
-      { wch: 22 },
-      { wch: 10 },
-    ];
-
-    const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, '排名');
-
-    const fileName = `考试排名_${examTitle}_${dateStr}.xlsx`;
-    const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-
-    ctx.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    ctx.set('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
-    ctx.body = buffer;
+    const { rows, fileName, sheetName, columnWidths } = buildRankingXlsxExport(exportInput);
+    await sendXlsx(ctx, rows, fileName, { sheetName, columnWidths });
   }
 });
 
 router.post('/:id/exit', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const userId = ctx.state.user.id;
   const ipAddress = ctx.ip || ctx.request.ip;
   const userAgent = ctx.headers['user-agent'] || null;
@@ -775,7 +692,7 @@ router.post('/:id/exit', authMiddleware, async (ctx) => {
 });
 
 router.post('/:id/heartbeat', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const userId = ctx.state.user.id;
   const ipAddress = ctx.ip || ctx.request.ip;
   const userAgent = ctx.headers['user-agent'] || null;
@@ -795,7 +712,7 @@ router.post('/:id/heartbeat', authMiddleware, async (ctx) => {
 });
 
 router.post('/:id/tab-switch', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const userId = ctx.state.user.id;
   const ipAddress = ctx.ip || ctx.request.ip;
   const userAgent = ctx.headers['user-agent'] || null;
@@ -810,8 +727,8 @@ router.post('/:id/tab-switch', authMiddleware, async (ctx) => {
 });
 
 router.get('/:id/monitor/student/:userId', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
-  const studentUserId = Number(ctx.params.userId);
+  const examId = parseId(ctx);
+  const studentUserId = parseId(ctx, 'userId');
 
   try {
     const detail = await getExamMonitorDetail(examId, studentUserId);
@@ -826,8 +743,8 @@ router.get('/:id/monitor/student/:userId', authMiddleware, roleMiddleware('ADMIN
 });
 
 router.get('/:id/monitor/logs/:userId', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
-  const studentUserId = Number(ctx.params.userId);
+  const examId = parseId(ctx);
+  const studentUserId = parseId(ctx, 'userId');
   const { page, pageSize } = getPaginationParams(ctx.query);
   const type = ctx.query.type as string | undefined;
 
@@ -843,124 +760,8 @@ router.get('/:id/monitor/logs/:userId', authMiddleware, roleMiddleware('ADMIN', 
   }
 });
 
-function formatDuration(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  const secs = seconds % 60;
-  if (hours > 0) {
-    return `${hours}小时${minutes}分${secs}秒`;
-  }
-  if (minutes > 0) {
-    return `${minutes}分${secs}秒`;
-  }
-  return `${secs}秒`;
-}
-
-function calculateAbnormalStatus(
-  record: any,
-  examDurationMinutes: number
-): { isAbnormal: boolean; reasons: string[] } {
-  const reasons: string[] = [];
-  const examDurationSeconds = examDurationMinutes * 60;
-
-  if (record.enterCount && record.enterCount > 3) {
-    reasons.push(`进入考试${record.enterCount}次，超过正常范围`);
-  }
-
-  if (record.totalActiveTime && record.totalActiveTime > 0) {
-    if (record.totalActiveTime > examDurationSeconds * 1.2) {
-      reasons.push('答题用时明显超过考试规定时长');
-    }
-    if (record.totalActiveTime < examDurationSeconds * 0.2 && record.status === 'SUBMITTED') {
-      reasons.push('答题用时明显过短，可能存在异常');
-    }
-  }
-
-  if (record.status === 'IN_PROGRESS' && record.startTime) {
-    const now = new Date();
-    const elapsed = Math.floor((now.getTime() - new Date(record.startTime).getTime()) / 1000);
-    if (elapsed > examDurationSeconds * 1.5) {
-      reasons.push('考试进行时间远超规定时长');
-    }
-  }
-
-  return {
-    isAbnormal: reasons.length > 0,
-    reasons,
-  };
-}
-
-function computeRankingStats(submittedRecords: any[], totalScore: number): {
-  rankList: ExamRankItem[];
-  overview: Omit<ExamRankingOverview, 'examId' | 'examTitle'>;
-} {
-  const sorted = [...submittedRecords].sort((a: any, b: any) => {
-    const scoreA = a.totalScore ?? 0;
-    const scoreB = b.totalScore ?? 0;
-    if (scoreB !== scoreA) return scoreB - scoreA;
-    const timeA = a.submitTime ? new Date(a.submitTime).getTime() : 0;
-    const timeB = b.submitTime ? new Date(b.submitTime).getTime() : 0;
-    return timeA - timeB;
-  });
-
-  const rankList: ExamRankItem[] = [];
-  let prevScore: number | null = null;
-  let prevRank = 0;
-
-  for (let i = 0; i < sorted.length; i++) {
-    const record = sorted[i];
-    const score = record.totalScore ?? 0;
-    let rank: number;
-
-    if (prevScore === null || score !== prevScore) {
-      rank = i + 1;
-      prevRank = rank;
-      prevScore = score;
-    } else {
-      rank = prevRank;
-    }
-
-    rankList.push({
-      rank,
-      userId: record.userId,
-      username: record.user?.username || '',
-      name: record.user?.name || '',
-      totalScore: score,
-      submitTime: record.submitTime,
-      status: record.status,
-    });
-  }
-
-  const scores = submittedRecords.map((r: any) => r.totalScore ?? 0).sort((a, b) => a - b);
-  const passScore = totalScore * 0.6;
-  const passCount = scores.filter((s: number) => s >= passScore).length;
-
-  let avgScore = 0;
-  let highestScore = 0;
-  let lowestScore = 0;
-
-  if (scores.length > 0) {
-    avgScore = scores.reduce((sum: number, s: number) => sum + s, 0) / scores.length;
-    highestScore = scores[scores.length - 1];
-    lowestScore = scores[0];
-  }
-
-  return {
-    rankList,
-    overview: {
-      totalStudents: submittedRecords.length,
-      submittedCount: submittedRecords.length,
-      avgScore: roundToTwo(avgScore),
-      highestScore,
-      lowestScore,
-      passRate: roundToTwo(submittedRecords.length > 0 ? passCount / submittedRecords.length : 0),
-      passScore: roundToTwo(passScore),
-    },
-  };
-}
-
 router.get('/:id/monitor', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
 
   try {
     const result = await getExamMonitorList(examId);
@@ -984,7 +785,7 @@ router.get('/:id/monitor', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), a
 });
 
 router.get('/:id/monitor/abnormal-summary', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
 
   try {
     const result = await getExamAbnormalSummary(examId);
@@ -999,7 +800,7 @@ router.get('/:id/monitor/abnormal-summary', authMiddleware, roleMiddleware('ADMI
 });
 
 router.get('/:id/statistics', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
 
   const exam = await prisma.exam.findUnique({
     where: { id: examId },
@@ -1026,157 +827,21 @@ router.get('/:id/statistics', authMiddleware, roleMiddleware('ADMIN', 'TEACHER')
     orderBy: { totalScore: 'desc' },
   });
 
-  const submittedRecords = records.filter(
-    (r: any) => r.status === 'SUBMITTED' || r.status === 'GRADED'
-  );
-
-  const scores = submittedRecords
-    .map((r: any) => r.totalScore ?? 0)
-    .sort((a: number, b: number) => a - b);
-
-  const totalStudents = records.length;
-  const submittedCount = submittedRecords.length;
-  const submittedRate = totalStudents > 0 ? submittedCount / totalStudents : 0;
-
   const reservationCount = await prisma.examReservation.count({ where: { examId } });
 
-  let avgScore = 0;
-  let highestScore = 0;
-  let lowestScore = 0;
-  let medianScore = 0;
-  let standardDeviation = 0;
-  const passScore = exam.paper?.totalScore ? exam.paper.totalScore * 0.6 : 60;
-  let passCount = 0;
-
-  if (scores.length > 0) {
-    avgScore = scores.reduce((sum: number, s: number) => sum + s, 0) / scores.length;
-    highestScore = scores[scores.length - 1];
-    lowestScore = scores[0];
-    passCount = scores.filter((s: number) => s >= passScore).length;
-
-    const mid = Math.floor(scores.length / 2);
-    medianScore = scores.length % 2 !== 0
-      ? scores[mid]
-      : (scores[mid - 1] + scores[mid]) / 2;
-
-    const variance = scores.reduce((sum: number, s: number) => {
-      return sum + Math.pow(s - avgScore, 2);
-    }, 0) / scores.length;
-    standardDeviation = Math.sqrt(variance);
-  }
-
-  const totalScore = exam.paper?.totalScore || 100;
-  const scoreRanges = buildScoreRanges(totalScore);
-  const scoreDistribution = calculateScoreDistribution(scores, scoreRanges);
-
-  const questionStats = calculateQuestionStats(
-    exam.paper?.items || [],
-    submittedRecords as any[]
-  );
-
-  const typeStats = calculateDimensionStats(questionStats, 'type');
-  const difficultyStats = calculateDimensionStats(questionStats, 'difficulty');
-  const subjectStats = calculateDimensionStats(questionStats, 'subject');
-
-  const statistics: any = {
-    exam: {
-      id: exam.id,
-      title: exam.title,
-      startTime: exam.startTime,
-      endTime: exam.endTime,
-      status: exam.status,
-      paper: {
-        id: exam.paper?.id,
-        title: exam.paper?.title,
-        totalScore: exam.paper?.totalScore,
-        duration: exam.paper?.duration,
-        totalQuestions: exam.paper?.items?.length || 0,
-      },
-    },
-    overview: {
-      totalStudents,
-      reservationCount,
-      submittedCount,
-      submittedRate: roundToTwo(submittedRate),
-      avgScore: roundToTwo(avgScore),
-      highestScore,
-      lowestScore,
-      medianScore: roundToTwo(medianScore),
-      passRate: roundToTwo(submittedCount > 0 ? passCount / submittedCount : 0),
-      passScore: roundToTwo(passScore),
-      standardDeviation: roundToTwo(standardDeviation),
-    },
-    scoreDistribution,
-    questionStats,
-    typeStats,
-    difficultyStats,
-    subjectStats,
-  };
+  const statistics = computeExamStatistics(exam, records, reservationCount);
 
   success(ctx, statistics);
 });
 
 router.get('/:id/monitor/export', authMiddleware, roleMiddleware('ADMIN', 'TEACHER'), async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
 
   try {
     const { exam, list } = await getExamMonitorList(examId);
 
-    const headers = [
-      '学生姓名',
-      '学号/用户名',
-      '考试状态',
-      '进入次数',
-      '切屏次数',
-      'IP变化次数',
-      '开始答题时间',
-      '提交时间',
-      '累计答题用时',
-      '考试规定时长(分钟)',
-      '是否可疑',
-      '可疑原因',
-      '是否异常',
-      '异常原因',
-      '使用的IP地址',
-    ];
-
-    const statusMap: Record<string, string> = {
-      NOT_STARTED: '未开始',
-      IN_PROGRESS: '进行中',
-      SUBMITTED: '已提交',
-      GRADED: '已批改',
-    };
-
-    const rows = list.map((item: any) => {
-      return [
-        item.name,
-        item.username,
-        statusMap[item.status] || item.status,
-        String(item.enterCount || 0),
-        String(item.tabSwitchCount || 0),
-        String(item.ipChangeCount || 0),
-        item.startTime ? new Date(item.startTime).toLocaleString('zh-CN') : '',
-        item.submitTime ? new Date(item.submitTime).toLocaleString('zh-CN') : '',
-        item.totalActiveTimeFormatted,
-        String(item.examDuration),
-        item.isSuspicious ? '是' : '否',
-        item.suspiciousReasons?.join('; ') || '',
-        item.isAbnormal ? '是' : '否',
-        item.abnormalReasons?.join('; ') || '',
-        item.ipAddresses?.join('; ') || '',
-      ];
-    });
-
-    const csvContent = [headers, ...rows]
-      .map(row => row.map(cell => `"${String(cell).replace(/"/g, '""')}"`).join(','))
-      .join('\n');
-
-    const bom = '\uFEFF';
-    const fileName = `考试监控报告_${exam.title}_${new Date().toLocaleDateString('zh-CN').replace(/\//g, '-')}.csv`;
-
-    ctx.set('Content-Type', 'text/csv; charset=utf-8');
-    ctx.set('Content-Disposition', `attachment; filename="${encodeURIComponent(fileName)}"`);
-    ctx.body = bom + csvContent;
+    const { rows, fileName } = buildMonitorCsvExport(exam.title, list);
+    sendCsv(ctx, rows, fileName);
   } catch (err: any) {
     if (err.message === '考试不存在') {
       notFound(ctx, '考试');
@@ -1187,7 +852,7 @@ router.get('/:id/monitor/export', authMiddleware, roleMiddleware('ADMIN', 'TEACH
 });
 
 router.post('/:id/auto-submit', authMiddleware, async (ctx) => {
-  const examId = Number(ctx.params.id);
+  const examId = parseId(ctx);
   const userId = ctx.state.user.id;
 
   try {
