@@ -2,7 +2,8 @@ import Router from '@koa/router';
 import prisma from '../lib/prisma';
 import { authMiddleware } from '../middleware/auth';
 import { success, notFound, badRequest } from '../utils/response';
-import { getPaginationParams, buildPaginatedResult } from '../utils/pagination';
+import { paginate } from '../utils/pagination';
+import { findOr404 } from '../utils/request';
 
 const router = new Router({ prefix: '/api/favorites' });
 
@@ -168,19 +169,15 @@ router.delete('/:questionId', authMiddleware, async (ctx) => {
   const userId = ctx.state.user.id;
   const questionId = Number(ctx.params.questionId);
 
-  const favorite = await prisma.favoriteQuestion.findUnique({
+  const favorite = await findOr404(ctx, prisma.favoriteQuestion, {
     where: {
       userId_questionId: {
         userId,
         questionId,
       },
     },
-  });
-
-  if (!favorite) {
-    notFound(ctx, '收藏记录');
-    return;
-  }
+  }, '收藏记录');
+  if (!favorite) return;
 
   await prisma.favoriteQuestion.delete({
     where: { id: favorite.id },
@@ -226,7 +223,6 @@ router.get('/:questionId/status', authMiddleware, async (ctx) => {
 });
 
 router.get('/', authMiddleware, async (ctx) => {
-  const { page, pageSize, skip, take } = getPaginationParams(ctx.query);
   const userId = ctx.state.user.id;
   const tagId = ctx.query.tagId ? Number(ctx.query.tagId) : undefined;
   const subject = ctx.query.subject as string;
@@ -251,51 +247,44 @@ router.get('/', authMiddleware, async (ctx) => {
     };
   }
 
-  const [total, favorites] = await Promise.all([
-    prisma.favoriteQuestion.count({
-      where,
-    }),
-    prisma.favoriteQuestion.findMany({
-      where,
-      include: {
-        question: {
-          select: {
-            id: true,
-            type: true,
-            content: true,
-            options: true,
-            score: true,
-            analysis: true,
-            subject: true,
-            difficulty: true,
-          },
+  const result = await paginate(prisma.favoriteQuestion, ctx.query, {
+    where,
+    include: {
+      question: {
+        select: {
+          id: true,
+          type: true,
+          content: true,
+          options: true,
+          score: true,
+          analysis: true,
+          subject: true,
+          difficulty: true,
         },
-        tags: {
-          include: {
-            tag: {
-              select: {
-                id: true,
-                name: true,
-                color: true,
-              },
+      },
+      tags: {
+        include: {
+          tag: {
+            select: {
+              id: true,
+              name: true,
+              color: true,
             },
           },
         },
       },
-      skip,
-      take,
-      orderBy: { createdAt: 'desc' },
-    }),
-  ]);
+    },
+    orderBy: { createdAt: 'desc' },
+  });
 
-  const list = favorites.map((fav) => ({
+  const list = result.list.map((fav) => ({
     id: fav.id,
     createdAt: fav.createdAt,
     question: fav.question,
-    tags: fav.tags.map((t) => t.tag),
+    tags: fav.tags.map((t: any) => t.tag),
   }));
 
-  success(ctx, buildPaginatedResult(list, total, page, pageSize));
+  success(ctx, { ...result, list });
 });
 
 router.post('/:questionId/tags', authMiddleware, async (ctx) => {
@@ -303,19 +292,15 @@ router.post('/:questionId/tags', authMiddleware, async (ctx) => {
   const questionId = Number(ctx.params.questionId);
   const { tagIds, tagNames } = ctx.request.body as any;
 
-  const favorite = await prisma.favoriteQuestion.findUnique({
+  const favorite = await findOr404(ctx, prisma.favoriteQuestion, {
     where: {
       userId_questionId: {
         userId,
         questionId,
       },
     },
-  });
-
-  if (!favorite) {
-    notFound(ctx, '收藏记录');
-    return;
-  }
+  }, '收藏记录');
+  if (!favorite) return;
 
   let resolvedTagIds: number[] = [];
 
@@ -396,19 +381,15 @@ router.delete('/:questionId/tags/:tagId', authMiddleware, async (ctx) => {
   const questionId = Number(ctx.params.questionId);
   const tagId = Number(ctx.params.tagId);
 
-  const favorite = await prisma.favoriteQuestion.findUnique({
+  const favorite = await findOr404(ctx, prisma.favoriteQuestion, {
     where: {
       userId_questionId: {
         userId,
         questionId,
       },
     },
-  });
-
-  if (!favorite) {
-    notFound(ctx, '收藏记录');
-    return;
-  }
+  }, '收藏记录');
+  if (!favorite) return;
 
   const favoriteTag = await prisma.favoriteQuestionTag.findUnique({
     where: {
